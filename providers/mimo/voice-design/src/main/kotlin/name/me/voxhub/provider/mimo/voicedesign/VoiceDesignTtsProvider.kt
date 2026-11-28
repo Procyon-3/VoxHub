@@ -30,7 +30,11 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.coroutines.executeAsync
 
-class MimoVoiceDesignProviderConfig(val apiKey: String, val voiceDesignPrompt: String, val endpoint: String = MIMO_API_ENDPOINT)
+class MimoVoiceDesignProviderConfig(val apiKey: String, val voiceDesignPrompt: String, val endpoint: String = MIMO_API_ENDPOINT) {
+    init {
+        require(voiceDesignPrompt.isNotBlank()) { "Voice design prompt is required" }
+    }
+}
 
 class MimoVoiceDesignProviderFactory(
     private val client: OkHttpClient,
@@ -54,7 +58,6 @@ internal class VoiceDesignTtsProvider(
     override val voices: List<TtsVoice> = VOICEDESIGN_VOICES
 
     override suspend fun openPcmStream(request: TtsRequest): PcmStream {
-        if (voiceDesignPrompt.isBlank()) throw protocolError(TtsFailure.INVALID_REQUEST, TtsStage.REQUEST_VALIDATION, "MISSING_VOICE_DESIGN_PROMPT")
         val requestBody = buildRequestBody(request.text, voiceDesignPrompt)
             .toString()
             .toRequestBody(JSON_MEDIA_TYPE)
@@ -72,9 +75,9 @@ internal class VoiceDesignTtsProvider(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (timeout: InterruptedIOException) {
-            throw protocolError(TtsFailure.NETWORK_TIMEOUT, TtsStage.NETWORK_CONNECT, "REQUEST_TIMEOUT")
+            throw protocolError(TtsFailure.NETWORK_TIMEOUT, TtsStage.NETWORK_CONNECT, "REQUEST_TIMEOUT", cause = timeout)
         } catch (network: IOException) {
-            throw protocolError(TtsFailure.NETWORK, TtsStage.NETWORK_CONNECT, "NETWORK_FAILURE")
+            throw protocolError(TtsFailure.NETWORK, TtsStage.NETWORK_CONNECT, "NETWORK_FAILURE", cause = network)
         }
 
         val body = response.requireSseBody()

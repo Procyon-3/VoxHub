@@ -21,6 +21,7 @@ import timber.log.Timber
 import java.io.File
 import java.util.Collections
 import java.util.IdentityHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 internal class DiagnosticTree(
     private val store: DiagnosticStore,
@@ -40,12 +41,15 @@ internal class DiagnosticTree(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var writes: Channel<Write>? = null
     private var writer: Job? = null
+    private val droppedEvents = AtomicInteger(0)
+    val droppedCount: Int get() = droppedEvents.get()
     @Volatile var writeFailed = false
         private set
 
     fun open() = synchronized(store.lock) {
         try {
             check(writes == null && writer?.isCompleted != false)
+            droppedEvents.set(0)
             store.prepare()
             val target = RollingFileAppender<ILoggingEvent>().apply {
                 this.context = this@DiagnosticTree.context
@@ -122,11 +126,11 @@ internal class DiagnosticTree(
     override fun isLoggable(tag: String?, priority: Int): Boolean = debug || priority >= Log.WARN
 
     override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
+        if (debug) super.log(priority, tag, message, t)
+        val pending = writes ?: return
         // Timber appends Throwable.toString(), which can contain response bodies or user input.
         val safeMessage = if (t == null) message else message.substringBefore('\n')
             .takeUnless { it.startsWith(t.javaClass.name) }.orEmpty() + "\n" + safeStackTrace(t)
-        if (debug) super.log(priority, tag, safeMessage, null)
-        val pending = writes ?: return
         val level = when (priority) {
             Log.VERBOSE -> Level.TRACE
             Log.DEBUG -> Level.DEBUG
@@ -139,8 +143,8 @@ internal class DiagnosticTree(
                 safeMessage, null, null)
             event.threadName = Thread.currentThread().name
             event.prepareForDeferredProcessing()
-            // Saturation drops the event and marks diagnostics unavailable instead of blocking UI.
-            if (pending.trySend(Write.Event(event)).isFailure) writeFailed = true
+            // Saturation drops the event instead of blocking UI or permanently marking diagnostics unavailable.
+            if (pending.trySend(Write.Event(event)).isFailure) droppedEvents.incrementAndGet()
         } catch (_: Exception) {
             writeFailed = true
         }

@@ -63,4 +63,23 @@ class LocalEnvelopeTransportTest {
         assertFalse(result.submitted)
         assertTrue(result.shouldRetry)
     }
+
+    @Test fun healthRecoversAfterTransientStorageFailure() {
+        val root = temporary.newFolder()
+        val blocker = File(root, "logs").apply { writeText("blocks directory creation") }
+        val store = DiagnosticStore(root)
+        val options = SentryOptions()
+        val serializer = JsonSerializer(options)
+        options.setSerializer(serializer)
+        val transport = LocalEnvelopeTransport(store, options)
+        val envelope = SentryEnvelope.from(serializer, SentryEvent(), null)
+        try {
+            transport.send(envelope, HintUtils.createWithTypeCheckHint(Result()))
+            fail("Expected failure")
+        } catch (_: IOException) { }
+        assertFalse(transport.isHealthy())
+        assertTrue(blocker.delete())
+        transport.send(envelope, HintUtils.createWithTypeCheckHint(Result()))
+        assertTrue(transport.isHealthy())
+    }
 }

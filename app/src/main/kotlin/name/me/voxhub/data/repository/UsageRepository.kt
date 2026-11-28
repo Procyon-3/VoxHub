@@ -12,32 +12,43 @@ import name.me.voxhub.domain.model.*
 class UsageRepository(private val database: UsageDatabase) {
     private val dao = database.usageDao()
     private val maintenance = Mutex()
-    private var initialized = false
-    private var lastPruneElapsedMillis = 0L
+    @Volatile private var initialized = false
+    @Volatile private var lastPruneElapsedMillis = 0L
     val changes = dao.changes()
 
-    suspend fun initialize() = maintenance.withLock {
-        if (!initialized) {
-            database.withWriteTransaction {
-                dao.prune(System.currentTimeMillis() - USAGE_RETENTION_MILLIS)
-                dao.interruptUnfinished()
+    suspend fun initialize() {
+        if (initialized) return
+        maintenance.withLock {
+            if (!initialized) {
+                database.withWriteTransaction {
+                    dao.prune(System.currentTimeMillis() - USAGE_RETENTION_MILLIS)
+                    dao.interruptUnfinished()
+                }
+                lastPruneElapsedMillis = SystemClock.elapsedRealtime()
+                initialized = true
             }
-            lastPruneElapsedMillis = SystemClock.elapsedRealtime()
-            initialized = true
         }
     }
 
     suspend fun begin(id: String, startedAt: Long, attribution: UsageAttribution, characters: Int) {
         initialize()
+        val entity = UsageRequestEntity(
+            id, startedAt, attribution.providerId, attribution.configId,
+            attribution.configName, attribution.source.name, characters,
+        )
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPruneElapsedMillis < PRUNE_INTERVAL_MILLIS) {
+            dao.insert(entity)
+            return
+        }
         maintenance.withLock {
-            val now = SystemClock.elapsedRealtime()
-            val pruneDue = now - lastPruneElapsedMillis >= PRUNE_INTERVAL_MILLIS
+            val current = SystemClock.elapsedRealtime()
+            val pruneDue = current - lastPruneElapsedMillis >= PRUNE_INTERVAL_MILLIS
             database.withWriteTransaction {
                 if (pruneDue) dao.prune(System.currentTimeMillis() - USAGE_RETENTION_MILLIS)
-                dao.insert(UsageRequestEntity(id, startedAt, attribution.providerId, attribution.configId,
-                    attribution.configName, attribution.source.name, characters))
+                dao.insert(entity)
             }
-            if (pruneDue) lastPruneElapsedMillis = now
+            if (pruneDue) lastPruneElapsedMillis = current
         }
     }
 

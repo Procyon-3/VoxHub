@@ -44,7 +44,10 @@ internal sealed interface ProviderSettings {
 }
 
 internal object ProviderConfigSerializer : Serializer<StoredProviderConfigs> {
-    private val json = Json { encodeDefaults = true }
+    private val json = Json {
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+    }
     override val defaultValue = StoredProviderConfigs()
 
     override suspend fun readFrom(input: InputStream): StoredProviderConfigs = try {

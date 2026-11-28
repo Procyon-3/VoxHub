@@ -78,11 +78,23 @@ class ReferenceAudioImporter(private val context: Context) {
     }
 }
 
+internal class ReferenceAudioDataSource(private var audio: ReferenceAudio?) : MediaDataSource() {
+    @Synchronized override fun getSize(): Long = audio?.size?.toLong() ?: 0L
+    @Synchronized override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+        require(position >= 0 && offset >= 0 && size >= 0 && offset <= buffer.size - size)
+        val current = audio ?: return -1
+        if (size == 0) return 0
+        if (position >= current.size) return -1
+        return current.readAt(position.toInt(), buffer, offset, size)
+    }
+    @Synchronized override fun close() { audio = null }
+}
+
 /** Foreground-only preview; never writes decrypted audio to disk. Calls run on main. */
 class ReferenceAudioPlayer(context: Context) {
     private val manager = context.getSystemService(AudioManager::class.java)
     private var player: MediaPlayer? = null
-    private var source: MemoryAudioSource? = null
+    private var source: ReferenceAudioDataSource? = null
     private var focus: AudioFocusRequest? = null
     private var finished: ((Boolean) -> Unit)? = null
     private val listener = AudioManager.OnAudioFocusChangeListener { if (it < 0) stop() }
@@ -94,7 +106,7 @@ class ReferenceAudioPlayer(context: Context) {
             val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
             check(requestFocus(attributes) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
-            val input = MemoryAudioSource(audio.copyBytes()).also { source = it }
+            val input = ReferenceAudioDataSource(audio).also { source = it }
             val current = MediaPlayer().also { player = it }
             current.setAudioAttributes(attributes)
             current.setDataSource(input)

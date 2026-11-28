@@ -44,30 +44,45 @@ import name.me.voxhub.provider.mimo.protocol.normalizeMimoEndpoint
 import name.me.voxhub.provider.mimo.tts.MIMO_DESCRIPTOR
 import name.me.voxhub.provider.mimo.tts.MimoProviderConfig
 import name.me.voxhub.provider.mimo.voiceclone.MimoVoiceCloneProviderConfig
+import name.me.voxhub.provider.mimo.voiceclone.ReferenceAudio
 import name.me.voxhub.provider.mimo.voiceclone.VOICECLONE_DEFAULT_VOICE_ID
 import name.me.voxhub.provider.mimo.voiceclone.VOICECLONE_DESCRIPTOR
 import name.me.voxhub.provider.mimo.voicedesign.MimoVoiceDesignProviderConfig
 import name.me.voxhub.provider.mimo.voicedesign.VOICEDESIGN_DEFAULT_VOICE_ID
 import name.me.voxhub.provider.mimo.voicedesign.VOICEDESIGN_DESCRIPTOR
+import timber.log.Timber
 
 /** A single immutable configuration snapshot; audio is loaded only when requested. */
-class ProviderConfigRepository(
-    context: Context,
+class ProviderConfigRepository internal constructor(
+    storageFile: File,
     scope: CoroutineScope,
     private val credentialCipher: ProviderCredentialCipher,
     private val audioStore: VoiceCloneAudioStore,
 ) : MimoConfigRepository, VoiceDesignConfigRepository, VoiceCloneConfigRepository, SnapshotConfigRepository {
+    constructor(
+        context: Context,
+        scope: CoroutineScope,
+        credentialCipher: ProviderCredentialCipher,
+        audioStore: VoiceCloneAudioStore,
+    ) : this(File(context.filesDir, "provider-configs.json"), scope, credentialCipher, audioStore)
+
     private val dataStore: DataStore<StoredProviderConfigs> = DataStoreFactory.create(
         serializer = ProviderConfigSerializer,
         scope = scope,
-        produceFile = { File(context.filesDir, "provider-configs.json") },
+        produceFile = { storageFile },
     )
     private data class Entry(val stored: StoredProviderConfig, val apiKey: String) {
         val record get() = stored.record
     }
-    private data class Snapshot(val entries: List<Entry> = emptyList(), val activeId: ProviderConfigId? = null) {
+    private data class Snapshot(
+        val entries: List<Entry> = emptyList(),
+        val activeId: ProviderConfigId? = null,
+        // Preserves configs whose credentials are temporarily undecryptable (e.g. transient KeyStore errors)
+        // without UI changes; permanent key loss would require a future UI path to clean up or re-enter keys.
+        val preservedRaw: List<StoredProviderConfig> = emptyList(),
+    ) {
         val state get() = AppState(entries.map { it.record }, activeId)
-        val persisted get() = StoredProviderConfigs(entries.map { it.stored }, activeId)
+        val persisted get() = StoredProviderConfigs(entries.map { it.stored } + preservedRaw, activeId)
         fun entry(id: ProviderConfigId) = entries.firstOrNull { it.record.id == id }
     }
     private val mutex = Mutex()
@@ -76,31 +91,73 @@ class ProviderConfigRepository(
     val currentState: AppState get() = snapshot.value.state
     fun getEndpoint(id: ProviderConfigId): String? = snapshot.value.entry(id)?.stored?.endpoint
     private var initialized = false
+    private var cachedCloneAudio: Pair<String, ReferenceAudio>? = null
 
     suspend fun initialize(definitions: Collection<ProviderStateDefinition>) = mutex.withLock {
         check(!initialized)
         val stored = dataStore.data.first()
         val byId = definitions.associateBy { it.providerId }
-        require(stored.configs.map { it.record.id }.distinct().size == stored.configs.size)
-        val entries = stored.configs.map { config ->
+        val seenIds = mutableSetOf<ProviderConfigId>()
+        val entries = mutableListOf<Entry>()
+        val preservedRaw = mutableListOf<StoredProviderConfig>()
+        for (config in stored.configs) {
             val record = config.record
-            val definition = requireNotNull(byId[record.providerId]) { "Unknown provider" }
-            require(record.displayName.isNotBlank() && record.defaultVoiceId in definition.voiceIds)
-            require(normalizeMimoEndpoint(config.endpoint) == config.endpoint)
-            when (val settings = config.settings) {
-                ProviderSettings.Preset -> require(record.providerId == MIMO_DESCRIPTOR.id)
-                is ProviderSettings.Design -> require(record.providerId == VOICEDESIGN_DESCRIPTOR.id && settings.prompt.isNotBlank())
-                is ProviderSettings.Clone -> {
-                    require(record.providerId == VOICECLONE_DESCRIPTOR.id)
-                    require(UUID.fromString(settings.audioVersion).toString() == settings.audioVersion)
-                    require(settings.mimeType in setOf("audio/wav", "audio/mpeg") && settings.audioSize > 0)
-                }
+            if (!seenIds.add(record.id)) {
+                Timber.w("Skipping duplicate provider config id=%s", record.id.value)
+                continue
             }
-            Entry(config, requireNotNull(credentialCipher.decryptOrNull(config.encryptedApiKey)) { "Provider credential unavailable" })
+            val definition = byId[record.providerId]
+            if (definition == null) {
+                Timber.w("Skipping config with unknown providerId=%s", record.providerId)
+                continue
+            }
+            if (record.displayName.isBlank()) {
+                Timber.w("Skipping config with blank displayName id=%s", record.id.value)
+                continue
+            }
+            val normalizedEndpoint = normalizeMimoEndpoint(config.endpoint)
+            if (normalizedEndpoint == null) {
+                Timber.w("Skipping config with invalid endpoint id=%s", record.id.value)
+                continue
+            }
+            val settingsValid = when (val settings = config.settings) {
+                ProviderSettings.Preset -> record.providerId == MIMO_DESCRIPTOR.id
+                is ProviderSettings.Design -> record.providerId == VOICEDESIGN_DESCRIPTOR.id && settings.prompt.isNotBlank()
+                is ProviderSettings.Clone -> record.providerId == VOICECLONE_DESCRIPTOR.id &&
+                    VoiceCloneAudioStore.isSafeAudioVersion(settings.audioVersion) &&
+                    settings.mimeType in setOf("audio/wav", "audio/mpeg") &&
+                    settings.audioSize > 0
+            }
+            if (!settingsValid) {
+                Timber.w("Skipping config with invalid settings id=%s providerId=%s", record.id.value, record.providerId)
+                continue
+            }
+            val normalizedRecord = if (record.defaultVoiceId in definition.voiceIds) {
+                record
+            } else {
+                Timber.w("Falling back to default voice for config id=%s providerId=%s", record.id.value, record.providerId)
+                record.copy(defaultVoiceId = definition.defaultVoiceId)
+            }
+            val normalizedConfig = if (normalizedRecord == record && normalizedEndpoint == config.endpoint) {
+                config
+            } else {
+                config.copy(record = normalizedRecord, endpoint = normalizedEndpoint)
+            }
+            val apiKey = withContext(Dispatchers.IO) { credentialCipher.decryptOrNull(config.encryptedApiKey) }
+            if (apiKey == null) {
+                Timber.w("Preserving config with unavailable credential id=%s providerId=%s", record.id.value, record.providerId)
+                preservedRaw += config
+                continue
+            }
+            entries += Entry(normalizedConfig, apiKey)
         }
-        require(stored.activeId == null || entries.any { it.record.id == stored.activeId })
-        withContext(Dispatchers.IO) { audioStore.cleanExcept(entries.audioVersions()) }
-        snapshot.value = Snapshot(entries, stored.activeId)
+        val activeId = stored.activeId?.takeIf { id -> entries.any { it.record.id == id } }
+        if (stored.activeId != null && activeId == null) {
+            Timber.w("Resetting unavailable activeId=%s to null", stored.activeId.value)
+        }
+        val retainedAudioVersions = entries.audioVersions() + preservedRaw.storedAudioVersions()
+        withContext(Dispatchers.IO) { audioStore.cleanExcept(retainedAudioVersions) }
+        snapshot.value = Snapshot(entries, activeId, preservedRaw)
         initialized = true
     }
 
@@ -139,9 +196,9 @@ class ProviderConfigRepository(
         is ProviderSettings.Design -> VoiceDesignConfigAggregate(entry.record,
             MimoVoiceDesignProviderConfig(entry.apiKey, settings.prompt, entry.stored.endpoint))
         is ProviderSettings.Clone -> {
-            val audio = try {
+            val audio = cachedCloneAudio?.takeIf { it.first == settings.audioVersion }?.second ?: try {
                 withContext(Dispatchers.IO) { audioStore.read(settings.audioVersion, settings.mimeType) }.also {
-                    check(it.size == settings.audioSize)
+                    cachedCloneAudio = settings.audioVersion to it
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -166,28 +223,26 @@ class ProviderConfigRepository(
 
     override suspend fun update(record: ProviderConfigRecord, config: MimoProviderConfig) = mutex.withLock {
         require(getAggregate(record.id) != null)
-        put(entry(record.copy(displayName = record.displayName.trim()), config.apiKey, config.endpoint, ProviderSettings.Preset))
+        put(entry(record, config.apiKey, config.endpoint, ProviderSettings.Preset))
     }
 
     override suspend fun createDesign(displayName: String, testState: ProviderTestState,
         config: MimoVoiceDesignProviderConfig): ProviderConfigRecord = mutex.withLock {
-        require(config.voiceDesignPrompt.isNotBlank())
         val record = newRecord(VOICEDESIGN_DESCRIPTOR.id, displayName, VOICEDESIGN_DEFAULT_VOICE_ID, testState)
         put(entry(record, config.apiKey, config.endpoint, ProviderSettings.Design(config.voiceDesignPrompt)))
         record
     }
 
     override suspend fun updateDesign(record: ProviderConfigRecord, config: MimoVoiceDesignProviderConfig) = mutex.withLock {
-        require(getDesignAggregate(record.id) != null && config.voiceDesignPrompt.isNotBlank())
-        put(entry(record.copy(displayName = record.displayName.trim()), config.apiKey, config.endpoint,
-            ProviderSettings.Design(config.voiceDesignPrompt)))
+        require(getDesignAggregate(record.id) != null)
+        put(entry(record, config.apiKey, config.endpoint, ProviderSettings.Design(config.voiceDesignPrompt)))
     }
 
     override suspend fun saveClone(existing: ProviderConfigRecord?, displayName: String, audioName: String,
         config: MimoVoiceCloneProviderConfig, testState: ProviderTestState): ProviderConfigRecord = mutex.withLock {
         check(initialized)
         if (existing != null) require(getCloneStored(existing.id) != null)
-        val record = existing?.copy(displayName = displayName.trim(), defaultVoiceId = VOICECLONE_DEFAULT_VOICE_ID, testState = testState)
+        val record = existing?.copy(displayName = displayName, defaultVoiceId = VOICECLONE_DEFAULT_VOICE_ID, testState = testState)
             ?: newRecord(VOICECLONE_DESCRIPTOR.id, displayName, VOICECLONE_DEFAULT_VOICE_ID, testState)
         val oldVersion = (snapshot.value.entry(record.id)?.stored?.settings as? ProviderSettings.Clone)?.audioVersion
         withContext(NonCancellable + Dispatchers.IO) {
@@ -199,6 +254,7 @@ class ProviderConfigRepository(
                 audioStore.delete(version)
                 throw error
             }
+            cachedCloneAudio = version to config.referenceAudio
             oldVersion?.let(audioStore::delete)
         }
         record
@@ -215,28 +271,21 @@ class ProviderConfigRepository(
         val entry = requireNotNull(current.entry(id))
         withContext(NonCancellable + Dispatchers.IO) {
             commit(current.copy(entries = current.entries.filterNot { it.record.id == id }))
-            (entry.stored.settings as? ProviderSettings.Clone)?.audioVersion?.let(audioStore::delete)
+            val removedVersion = (entry.stored.settings as? ProviderSettings.Clone)?.audioVersion
+            if (removedVersion != null) {
+                if (cachedCloneAudio?.first == removedVersion) cachedCloneAudio = null
+                audioStore.delete(removedVersion)
+            }
         }
         Unit
     }
 
-    private fun newRecord(providerId: String, name: String, voiceId: String, state: ProviderTestState): ProviderConfigRecord {
-        require(name.isNotBlank())
-        return ProviderConfigRecord(ProviderConfigId(UUID.randomUUID().toString()), providerId, name.trim(), voiceId, state)
-    }
+    private fun newRecord(providerId: String, name: String, voiceId: String, state: ProviderTestState) =
+        ProviderConfigRecord(ProviderConfigId(UUID.randomUUID().toString()), providerId, name, voiceId, state)
 
     private suspend fun entry(record: ProviderConfigRecord, apiKey: String, endpoint: String, settings: ProviderSettings): Entry {
-        require(record.displayName.isNotBlank())
-        val expectedProvider = when (settings) {
-            ProviderSettings.Preset -> MIMO_DESCRIPTOR.id
-            is ProviderSettings.Design -> VOICEDESIGN_DESCRIPTOR.id
-            is ProviderSettings.Clone -> VOICECLONE_DESCRIPTOR.id
-        }
-        require(record.providerId == expectedProvider)
-        val key = apiKey.trim()
-        val normalizedEndpoint = requireNotNull(normalizeMimoEndpoint(endpoint))
-        val encryptedKey = withContext(Dispatchers.IO) { credentialCipher.encrypt(key) }
-        return Entry(StoredProviderConfig(record, normalizedEndpoint, encryptedKey, settings), key)
+        val encryptedKey = withContext(Dispatchers.IO) { credentialCipher.encrypt(apiKey) }
+        return Entry(StoredProviderConfig(record, endpoint, encryptedKey, settings), apiKey)
     }
 
     private suspend fun put(entry: Entry) {
@@ -253,4 +302,5 @@ class ProviderConfigRepository(
     }
 
     private fun List<Entry>.audioVersions() = mapNotNull { (it.stored.settings as? ProviderSettings.Clone)?.audioVersion }.toSet()
+    private fun List<StoredProviderConfig>.storedAudioVersions() = mapNotNull { (it.settings as? ProviderSettings.Clone)?.audioVersion }.toSet()
 }

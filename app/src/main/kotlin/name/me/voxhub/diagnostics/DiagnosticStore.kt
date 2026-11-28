@@ -32,7 +32,7 @@ internal class DiagnosticStore(val root: File) {
             check(temporary.renameTo(destination)) { "Cannot commit diagnostic report" }
             reports.listFiles().orEmpty().filter { it.extension == "envelope" }
                 .sortedByDescending(File::lastModified).drop(10).forEach {
-                    check(it.delete()) { "Cannot remove expired report" }
+                    it.delete()
                 }
         } finally {
             temporary.delete()

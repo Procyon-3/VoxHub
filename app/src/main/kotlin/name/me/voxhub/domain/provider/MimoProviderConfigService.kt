@@ -26,15 +26,13 @@ class MimoProviderConfigService(
     private val factory: MimoProviderFactory,
     private val usageRecorder: UsageRecorder,
 ) {
-    suspend fun create(form: MimoProviderFormData, testState: ProviderTestState): ProviderConfigRecord {
-        validate(form)
-        return configs.create(
+    suspend fun create(form: MimoProviderFormData, testState: ProviderTestState): ProviderConfigRecord =
+        configs.create(
             form.displayName.trim(),
             form.defaultVoiceId,
             testState,
-            MimoProviderConfig(form.apiKey.trim(), requireNotNull(normalizeMimoEndpoint(form.endpoint))),
+            config(form),
         )
-    }
 
     suspend fun update(
         existing: ProviderConfigRecord,
@@ -42,13 +40,13 @@ class MimoProviderConfigService(
         testState: ProviderTestState,
     ): ProviderConfigRecord {
         require(existing.providerId == MIMO_DESCRIPTOR.id) { "Not a MiMo config" }
-        validate(form)
+        val config = config(form)
         val updated = existing.copy(
             displayName = form.displayName.trim(),
             defaultVoiceId = form.defaultVoiceId,
             testState = testState,
         )
-        configs.update(updated, MimoProviderConfig(form.apiKey.trim(), requireNotNull(normalizeMimoEndpoint(form.endpoint))))
+        configs.update(updated, config)
         return updated
     }
 
@@ -56,18 +54,18 @@ class MimoProviderConfigService(
 
     suspend fun testDraft(form: MimoProviderFormData): ProviderTestState {
         return testProvider(usageRecorder, UsageAttribution(MIMO_DESCRIPTOR.id, null, form.displayName.trim(), UsageSource.ACTIVE_TEST)) {
-            validate(form)
-            factory.create(MimoProviderConfig(form.apiKey.trim(), requireNotNull(normalizeMimoEndpoint(form.endpoint)))) to form.defaultVoiceId
+            factory.create(config(form)) to form.defaultVoiceId
         }
     }
 
     fun getConfig(id: ProviderConfigId): MimoProviderConfig? = configs.getConfig(id)
 
-    private fun validate(form: MimoProviderFormData) {
+    private fun config(form: MimoProviderFormData): MimoProviderConfig {
         require(form.displayName.isNotBlank()) { "Display name is required" }
         require(form.apiKey.isNotBlank()) { "API key is required" }
-        require(normalizeMimoEndpoint(form.endpoint) != null) { "Invalid API endpoint" }
         require(form.defaultVoiceId in MIMO_VOICES.map { it.id }) { "Unknown default voice" }
+        val endpoint = requireNotNull(normalizeMimoEndpoint(form.endpoint)) { "Invalid API endpoint" }
+        return MimoProviderConfig(form.apiKey.trim(), endpoint)
     }
 
 }

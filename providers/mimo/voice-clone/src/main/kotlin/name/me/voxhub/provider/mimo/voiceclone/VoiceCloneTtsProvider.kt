@@ -31,19 +31,28 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.coroutines.executeAsync
+import okio.ByteString
 import okio.ByteString.Companion.toByteString
 
 const val MAX_REFERENCE_AUDIO_BYTES = 10_000_000
 
 class ReferenceAudio(bytes: ByteArray, val mimeType: String) {
-    private val content = bytes.copyOf()
+    private val content: ByteString = bytes.toByteString()
     val size: Int get() = content.size
     init {
         require(mimeType == "audio/wav" || mimeType == "audio/mpeg")
-        require(content.isNotEmpty())
+        require(content.size in 1..MAX_REFERENCE_AUDIO_BYTES)
     }
-    fun copyBytes(): ByteArray = content.copyOf()
-    internal fun dataUrl(): String = "data:$mimeType;base64," + content.toByteString().base64()
+    fun copyBytes(): ByteArray = content.toByteArray()
+    fun readAt(position: Int, target: ByteArray, offset: Int, length: Int): Int {
+        require(position >= 0 && offset >= 0 && length >= 0 && offset <= target.size - length)
+        if (length == 0) return 0
+        if (position >= content.size) return -1
+        val count = minOf(length, content.size - position)
+        content.copyInto(position, target, offset, count)
+        return count
+    }
+    internal fun dataUrl(): String = "data:$mimeType;base64," + content.base64()
 }
 class MimoVoiceCloneProviderConfig(val apiKey: String, val referenceAudio: ReferenceAudio, val styleInstruction: String = "", val endpoint: String = MIMO_API_ENDPOINT)
 
@@ -71,9 +80,6 @@ internal class VoiceCloneTtsProvider(
     override val voices: List<TtsVoice> = VOICECLONE_VOICES
 
     override suspend fun openPcmStream(request: TtsRequest): PcmStream {
-        if (referenceAudio.size > MAX_REFERENCE_AUDIO_BYTES) {
-            throw protocolError(TtsFailure.INVALID_REQUEST, TtsStage.REQUEST_VALIDATION, "REFERENCE_AUDIO_TOO_LARGE")
-        }
         val requestBody = withContext(Dispatchers.Default) {
             buildRequestBody(request.text, styleInstruction, referenceAudio)
                 .toString()
@@ -93,9 +99,9 @@ internal class VoiceCloneTtsProvider(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (timeout: InterruptedIOException) {
-            throw protocolError(TtsFailure.NETWORK_TIMEOUT, TtsStage.NETWORK_CONNECT, "REQUEST_TIMEOUT")
+            throw protocolError(TtsFailure.NETWORK_TIMEOUT, TtsStage.NETWORK_CONNECT, "REQUEST_TIMEOUT", cause = timeout)
         } catch (network: IOException) {
-            throw protocolError(TtsFailure.NETWORK, TtsStage.NETWORK_CONNECT, "NETWORK_FAILURE")
+            throw protocolError(TtsFailure.NETWORK, TtsStage.NETWORK_CONNECT, "NETWORK_FAILURE", cause = network)
         }
 
         val body = response.requireSseBody()

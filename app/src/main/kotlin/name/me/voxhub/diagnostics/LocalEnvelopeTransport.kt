@@ -36,6 +36,7 @@ internal class LocalEnvelopeTransport(
             }
             (sdkHint as? Retryable)?.setRetry(false)
             (sdkHint as? SubmissionResult)?.setResult(true)
+            healthy = true
         } catch (failure: Exception) {
             (sdkHint as? Retryable)?.setRetry(true)
             (sdkHint as? SubmissionResult)?.setResult(false)

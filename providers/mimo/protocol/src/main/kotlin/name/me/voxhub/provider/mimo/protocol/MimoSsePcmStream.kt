@@ -63,11 +63,11 @@ class MimoSsePcmStream(
                     } catch (cancelled: CancellationException) {
                         if (continuation.isActive) continuation.cancel(cancelled)
                     } catch (error: Exception) {
-                        if (continuation.isActive) continuation.resumeWithException(error.toTtsException(protocol))
+                        if (continuation.isActive) continuation.resumeWithException(error.toTtsException())
                     }
                 }
             } catch (error: Exception) {
-                if (continuation.isActive) continuation.resumeWithException(error.toTtsException(protocol))
+                if (continuation.isActive) continuation.resumeWithException(error.toTtsException())
             }
         }
 
@@ -88,16 +88,16 @@ class MimoSsePcmStream(
             val root = try {
                 Json.parseToJsonElement(data).jsonObject
             } catch (error: SerializationException) {
-                throw protocolError(TtsFailure.SYNTHESIS, TtsStage.STREAM_PARSE, "INVALID_SSE_JSON", cause = error.takeIf { protocol == MimoStreamProtocol.PRESET })
+                throw protocolError(TtsFailure.SYNTHESIS, TtsStage.STREAM_PARSE, "INVALID_SSE_JSON", cause = error)
             } catch (error: IllegalArgumentException) {
-                throw protocolError(TtsFailure.SYNTHESIS, TtsStage.STREAM_PARSE, "INVALID_SSE_JSON", cause = error.takeIf { protocol == MimoStreamProtocol.PRESET })
+                throw protocolError(TtsFailure.SYNTHESIS, TtsStage.STREAM_PARSE, "INVALID_SSE_JSON", cause = error)
             }
             if (root["error"] != null) {
                 throw protocolError(TtsFailure.SERVICE, TtsStage.STREAM_PARSE, "UPSTREAM_STREAM_ERROR")
             }
             val encodedAudio = root.audioDataOrNull() ?: continue
             val decoded = encodedAudio.takeIf {
-                protocol == MimoStreamProtocol.PRESET || (it.length % 4 == 0 && BASE64.matches(it))
+                protocol == MimoStreamProtocol.PRESET || it.length % 4 == 0
             }?.decodeBase64()?.toByteArray()
                 ?: throw protocolError(TtsFailure.SYNTHESIS, TtsStage.STREAM_PARSE, "INVALID_BASE64")
             if (decoded.isEmpty()) continue
@@ -181,11 +181,11 @@ private data class AudioData(val data: String? = null)
 
 private val STREAM_JSON = Json { ignoreUnknownKeys = true }
 
-private fun Exception.toTtsException(protocol: MimoStreamProtocol): Exception = when (this) {
+private fun Exception.toTtsException(): Exception = when (this) {
     is TtsException -> this
-    is InterruptedIOException -> protocolError(TtsFailure.NETWORK_TIMEOUT, TtsStage.STREAM_READ, "STREAM_TIMEOUT", cause = takeIf { protocol == MimoStreamProtocol.PRESET })
-    is IOException -> protocolError(TtsFailure.NETWORK, TtsStage.STREAM_READ, "STREAM_IO_FAILURE", cause = takeIf { protocol == MimoStreamProtocol.PRESET })
-    else -> protocolError(TtsFailure.SYNTHESIS, TtsStage.STREAM_PARSE, "UNEXPECTED_STREAM_ERROR", cause = takeIf { protocol == MimoStreamProtocol.PRESET })
+    is InterruptedIOException -> protocolError(TtsFailure.NETWORK_TIMEOUT, TtsStage.STREAM_READ, "STREAM_TIMEOUT", cause = this)
+    is IOException -> protocolError(TtsFailure.NETWORK, TtsStage.STREAM_READ, "STREAM_IO_FAILURE", cause = this)
+    else -> protocolError(TtsFailure.SYNTHESIS, TtsStage.STREAM_PARSE, "UNEXPECTED_STREAM_ERROR", cause = this)
 }
 
 private fun malformedStream() = protocolError(
@@ -193,5 +193,3 @@ private fun malformedStream() = protocolError(
     TtsStage.STREAM_PARSE,
     "INVALID_SSE_STRUCTURE",
 )
-
-private val BASE64 = Regex("(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?")

@@ -13,8 +13,25 @@ data class SanitizedReason(
 )
 
 fun TtsDiagnostic.toSanitizedReason() = SanitizedReason(
-    providerStatus = providerStatus,
-    providerCode = providerCode,
+    providerStatus = providerStatus?.takeIf { it in 100..599 },
+    providerCode = providerCode?.sanitizeCode(),
     stage = stage,
-    reasonCode = reasonCode,
+    reasonCode = reasonCode?.sanitizeCode(),
 )
+
+private fun String.sanitizeCode(): String? {
+    val trimmed = trim()
+    if (trimmed.isEmpty()) return null
+    val normalized = buildString(minOf(trimmed.length, 64)) {
+        for (ch in trimmed) {
+            val mapped = when {
+                ch in 'A'..'Z' || ch in '0'..'9' || ch == '_' -> ch
+                ch in 'a'..'z' -> ch.uppercaseChar()
+                ch == '-' || ch == '.' -> '_'
+                else -> return null
+            }
+            if (length < 64) append(mapped)
+        }
+    }
+    return normalized.takeIf { it.any { c -> c != '_' } }
+}

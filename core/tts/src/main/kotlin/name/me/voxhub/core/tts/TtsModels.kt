@@ -80,17 +80,7 @@ data class TtsDiagnostic(
     val providerCode: String? = null,
     val stage: TtsStage? = null,
     val reasonCode: String? = null,
-) {
-    init {
-        require(providerStatus == null || providerStatus in 100..599) { "Invalid Provider status" }
-        require(providerCode == null || SAFE_CODE.matches(providerCode)) { "Invalid Provider code" }
-        require(reasonCode == null || SAFE_CODE.matches(reasonCode)) { "Invalid reason code" }
-    }
-
-    private companion object {
-        val SAFE_CODE = Regex("[A-Z0-9_]{1,64}")
-    }
-}
+)
 
 data class TtsError(
     val failure: TtsFailure,

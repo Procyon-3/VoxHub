@@ -74,17 +74,19 @@ class DiagnosticTreeTest {
         }
     }
 
-    @Test fun saturatedQueueDoesNotBlockTheCallerAndReportsFailure() = runBlocking {
+    @Test fun saturatedQueueDoesNotBlockTheCallerOrMarkPermanentFailure() = runBlocking {
         val store = DiagnosticStore(temporary.newFolder())
         val tree = DiagnosticTree(store, debug = false)
         val executor = Executors.newSingleThreadExecutor()
         tree.open()
         try {
             assertFalse(tree.writeFailed)
+            assertEquals(0, tree.droppedCount)
             synchronized(store.lock) {
                 executor.submit { repeat(1_024) { tree.w("Queued %d", it) } }
                     .get(1, TimeUnit.SECONDS)
-                assertTrue(tree.writeFailed)
+                assertFalse(tree.writeFailed)
+                assertTrue(tree.droppedCount > 0)
             }
         } finally {
             tree.close()

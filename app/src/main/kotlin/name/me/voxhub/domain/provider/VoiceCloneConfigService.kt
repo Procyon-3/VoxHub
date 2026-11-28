@@ -36,8 +36,10 @@ class VoiceCloneProviderConfigService(
         return MimoVoiceCloneProviderConfig(form.apiKey.trim(), form.audio, form.styleInstruction,
             requireNotNull(normalizeMimoEndpoint(form.endpoint)) { "Invalid API endpoint" })
     }
-    suspend fun save(existing: ProviderConfigRecord?, form: VoiceCloneProviderFormData, state: ProviderTestState) =
-        configs.saveClone(existing, form.displayName, form.audioName, config(form), state)
+    suspend fun save(existing: ProviderConfigRecord?, form: VoiceCloneProviderFormData, state: ProviderTestState): ProviderConfigRecord {
+        if (existing != null) require(existing.providerId == VOICECLONE_DESCRIPTOR.id) { "Not a VoiceClone config" }
+        return configs.saveClone(existing, form.displayName.trim(), form.audioName, config(form), state)
+    }
     fun getStored(id: ProviderConfigId) = configs.getCloneStored(id)
     suspend fun load(id: ProviderConfigId) = configs.getCloneAggregate(id)
     suspend fun testDraft(form: VoiceCloneProviderFormData) =

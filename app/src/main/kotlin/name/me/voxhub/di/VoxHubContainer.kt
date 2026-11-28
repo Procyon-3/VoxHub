@@ -19,9 +19,9 @@ import name.me.voxhub.data.repository.UsageRepository
 import name.me.voxhub.domain.model.ProviderConfigId
 import name.me.voxhub.domain.model.ProviderTestState
 import name.me.voxhub.domain.provider.MimoProviderConfigService
-import name.me.voxhub.domain.provider.MimoProviderRegistration
 import name.me.voxhub.domain.provider.ProviderCatalog
 import name.me.voxhub.domain.provider.SynthesisResolver
+import name.me.voxhub.domain.provider.defaultProviderRegistrations
 import name.me.voxhub.domain.repository.MimoConfigRepository
 import name.me.voxhub.domain.usage.UsageRecorder
 import name.me.voxhub.feature.playground.PlaygroundViewModel
@@ -59,11 +59,11 @@ class VoxHubContainer(private val application: Application) {
     val voiceDesignProviderFactory = name.me.voxhub.provider.mimo.voicedesign.MimoVoiceDesignProviderFactory(mimoHttpClient)
     val voiceCloneProviderFactory = name.me.voxhub.provider.mimo.voiceclone.MimoVoiceCloneProviderFactory(mimoHttpClient)
     val providerCatalog = ProviderCatalog(
-        buildList {
-            add(MimoProviderRegistration(mimoProviderFactory))
-            add(name.me.voxhub.domain.provider.VoiceDesignProviderRegistration(voiceDesignProviderFactory))
-            add(name.me.voxhub.domain.provider.VoiceCloneProviderRegistration(voiceCloneProviderFactory))
-        },
+        defaultProviderRegistrations(
+            mimoProviderFactory = mimoProviderFactory,
+            voiceDesignProviderFactory = voiceDesignProviderFactory,
+            voiceCloneProviderFactory = voiceCloneProviderFactory,
+        ),
     )
 
     init {

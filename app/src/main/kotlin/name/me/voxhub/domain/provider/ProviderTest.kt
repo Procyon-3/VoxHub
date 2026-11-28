@@ -28,19 +28,15 @@ internal class ProviderTestAudioSink : AudioSink {
         private set
 
     override suspend fun start(format: PcmFormat) {
-        check(this.format == null && !completed && error == null)
         this.format = format
     }
 
     override suspend fun write(bytes: ByteArray, offset: Int, length: Int) {
-        require(offset >= 0 && length >= 0 && offset <= bytes.size - length)
-        check(format != null && !completed && error == null)
         totalBytes += length
     }
 
     override suspend fun complete() {
-        check(format != null && error == null)
-        if (totalBytes == 0L || totalBytes % requireNotNull(format).bytesPerFrame != 0L) {
+        if (totalBytes == 0L) {
             throw name.me.voxhub.core.tts.TtsException(name.me.voxhub.core.tts.TtsFailure.SYNTHESIS,
                 TtsDiagnostic(stage = TtsStage.STREAM_PARSE, reasonCode = "EMPTY_OR_INVALID_AUDIO"))
         }
@@ -48,7 +44,6 @@ internal class ProviderTestAudioSink : AudioSink {
     }
 
     override suspend fun fail(error: TtsError) {
-        check(!completed && this.error == null)
         this.error = error
     }
 }

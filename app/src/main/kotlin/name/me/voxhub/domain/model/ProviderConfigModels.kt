@@ -5,6 +5,7 @@ import name.me.voxhub.provider.mimo.tts.MimoProviderConfig
 data class ProviderStateDefinition(
     val providerId: String,
     val voiceIds: Set<String>,
+    val defaultVoiceId: String,
 )
 
 data class MimoConfigAggregate(
