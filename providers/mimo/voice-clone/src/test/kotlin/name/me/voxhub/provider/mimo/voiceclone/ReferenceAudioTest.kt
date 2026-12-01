@@ -1,5 +1,7 @@
 package name.me.voxhub.provider.mimo.voiceclone
 
+import java.io.ByteArrayInputStream
+import java.io.EOFException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -27,6 +29,23 @@ class ReferenceAudioTest {
     @Test fun oversizedAudioIsRejectedAtConstruction() {
         assertThrows(IllegalArgumentException::class.java) {
             ReferenceAudio(ByteArray(MAX_REFERENCE_AUDIO_BYTES + 1), "audio/mpeg")
+        }
+    }
+
+    @Test fun readFromLoadsExactStreamAndRejectsInvalidSizes() {
+        val source = byteArrayOf(11, 22, 33, 44)
+        val audio = ReferenceAudio.readFrom(ByteArrayInputStream(source), source.size, "audio/mpeg")
+        assertEquals("audio/mpeg", audio.mimeType)
+        assertArrayEquals(source, audio.copyBytes())
+
+        assertThrows(IllegalArgumentException::class.java) {
+            ReferenceAudio.readFrom(ByteArrayInputStream(byteArrayOf()), 0, "audio/wav")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ReferenceAudio.readFrom(ByteArrayInputStream(source), MAX_REFERENCE_AUDIO_BYTES + 1, "audio/wav")
+        }
+        assertThrows(EOFException::class.java) {
+            ReferenceAudio.readFrom(ByteArrayInputStream(source), source.size + 1, "audio/wav")
         }
     }
 }

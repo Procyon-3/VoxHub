@@ -64,7 +64,8 @@ class ProviderFormViewModel(
                 try {
                     val snapshot = requireNotNull(voiceCloneConfigService.load(configId))
                     updateClone { copy(referenceAudio = snapshot.config.referenceAudio,
-                        referenceAudioName = snapshot.stored.config.audioName) }
+                        referenceAudioName = snapshot.stored.config.audioName,
+                        audioVersion = snapshot.stored.config.audioVersion) }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Exception) {
                     Timber.e(failure, "Reference audio load failed")
@@ -83,7 +84,7 @@ class ProviderFormViewModel(
         viewModelScope.launch {
             try {
                 val imported = importReferenceAudio(uri)
-                mutateClone { copy(referenceAudio = imported.audio, referenceAudioName = imported.displayName) }
+                mutateClone { copy(referenceAudio = imported.audio, referenceAudioName = imported.displayName, audioVersion = null) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: ReferenceAudioTooLargeException) {
                 eventChannel.send(ProviderFormEvent.Message(R.string.reference_audio_too_large))
@@ -186,7 +187,14 @@ class ProviderFormViewModel(
                 }
             }.onSuccess { saved ->
                 Timber.i("Provider configuration saved")
+                val refreshedFields = when (val fields = mutableUiState.value.fields) {
+                    is ProviderFormFields.VoiceClone -> fields.copy(
+                        audioVersion = voiceCloneConfigService.getStored(saved.id)?.config?.audioVersion,
+                    )
+                    else -> fields
+                }
                 mutableUiState.value = mutableUiState.value.copy(
+                    fields = refreshedFields,
                     isDirty = false,
                     savedRecord = saved,
                 )
@@ -254,7 +262,7 @@ class ProviderFormViewModel(
 
     private fun ProviderFormUiState.toCloneFormData(fields: ProviderFormFields.VoiceClone) =
         VoiceCloneProviderFormData(displayName, apiKey, requireNotNull(fields.referenceAudio),
-            fields.referenceAudioName, fields.styleInstruction, endpoint)
+            fields.referenceAudioName, fields.styleInstruction, endpoint, fields.audioVersion)
 
     private fun ProviderFormUiState.toDesignFormData(fields: ProviderFormFields.VoiceDesign) =
         VoiceDesignProviderFormData(displayName, apiKey, fields.prompt, endpoint)

@@ -24,7 +24,8 @@ class VoiceCloneProviderRegistration(private val factory: MimoVoiceCloneProvider
 }
 
 class VoiceCloneProviderFormData(val displayName: String, val apiKey: String, val audio: ReferenceAudio,
-    val audioName: String, val styleInstruction: String, val endpoint: String = MIMO_API_ENDPOINT)
+    val audioName: String, val styleInstruction: String, val endpoint: String = MIMO_API_ENDPOINT,
+    val audioVersion: String? = null)
 
 class VoiceCloneProviderConfigService(
     private val configs: VoiceCloneConfigRepository,
@@ -38,7 +39,7 @@ class VoiceCloneProviderConfigService(
     }
     suspend fun save(existing: ProviderConfigRecord?, form: VoiceCloneProviderFormData, state: ProviderTestState): ProviderConfigRecord {
         if (existing != null) require(existing.providerId == VOICECLONE_DESCRIPTOR.id) { "Not a VoiceClone config" }
-        return configs.saveClone(existing, form.displayName.trim(), form.audioName, config(form), state)
+        return configs.saveClone(existing, form.displayName.trim(), form.audioName, config(form), state, form.audioVersion)
     }
     fun getStored(id: ProviderConfigId) = configs.getCloneStored(id)
     suspend fun load(id: ProviderConfigId) = configs.getCloneAggregate(id)

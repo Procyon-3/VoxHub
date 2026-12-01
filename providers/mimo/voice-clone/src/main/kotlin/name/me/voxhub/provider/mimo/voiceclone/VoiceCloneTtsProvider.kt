@@ -1,6 +1,7 @@
 package name.me.voxhub.provider.mimo.voiceclone
 
 import java.io.IOException
+import java.io.InputStream
 import java.io.InterruptedIOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -32,12 +33,14 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.coroutines.executeAsync
 import okio.ByteString
+import okio.ByteString.Companion.readByteString
 import okio.ByteString.Companion.toByteString
 
 const val MAX_REFERENCE_AUDIO_BYTES = 10_000_000
 
-class ReferenceAudio(bytes: ByteArray, val mimeType: String) {
-    private val content: ByteString = bytes.toByteString()
+class ReferenceAudio private constructor(private val content: ByteString, val mimeType: String) {
+    constructor(bytes: ByteArray, mimeType: String) : this(bytes.toByteString(), mimeType)
+
     val size: Int get() = content.size
     init {
         require(mimeType == "audio/wav" || mimeType == "audio/mpeg")
@@ -53,6 +56,13 @@ class ReferenceAudio(bytes: ByteArray, val mimeType: String) {
         return count
     }
     internal fun dataUrl(): String = "data:$mimeType;base64," + content.base64()
+
+    companion object {
+        fun readFrom(input: InputStream, size: Int, mimeType: String): ReferenceAudio {
+            require(size in 1..MAX_REFERENCE_AUDIO_BYTES)
+            return ReferenceAudio(input.readByteString(size), mimeType)
+        }
+    }
 }
 class MimoVoiceCloneProviderConfig(val apiKey: String, val referenceAudio: ReferenceAudio, val styleInstruction: String = "", val endpoint: String = MIMO_API_ENDPOINT)
 

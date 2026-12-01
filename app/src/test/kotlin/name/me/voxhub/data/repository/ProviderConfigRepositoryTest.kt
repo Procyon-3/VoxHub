@@ -31,6 +31,7 @@ import name.me.voxhub.provider.mimo.voiceclone.VOICECLONE_VOICES
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -51,18 +52,21 @@ class ProviderConfigRepositoryTest {
 
     private class FakeAudioStore(private val dir: File) : VoiceCloneAudioStore(dir) {
         var readCount = 0
+        var writeCount = 0
+        var legacyCleared = false
         var lastCleanedRetained: Set<String>? = null
 
         override fun write(audio: ReferenceAudio): String {
+            writeCount++
             dir.mkdirs()
             val version = UUID.randomUUID().toString()
-            File(dir, version).writeBytes(audio.copyBytes())
+            File(dir, version).outputStream().use { writeTo(audio, it) }
             return version
         }
 
         override fun read(version: String, mime: String): ReferenceAudio {
             readCount++
-            return ReferenceAudio(File(dir, version).readBytes(), mime)
+            return super.read(version, mime)
         }
 
         override fun delete(version: String) {
@@ -72,6 +76,11 @@ class ProviderConfigRepositoryTest {
         override fun cleanExcept(versions: Set<String>) {
             lastCleanedRetained = versions
             super.cleanExcept(versions)
+        }
+
+        override fun clearLegacyStorage() {
+            legacyCleared = true
+            super.clearLegacyStorage()
         }
     }
 
@@ -135,6 +144,7 @@ class ProviderConfigRepositoryTest {
             assertNull(repo.currentState.activeProviderConfigId)
             assertTrue(File(audioDir, lockedVersion).exists())
             assertFalse(File(audioDir, orphanVersion).exists())
+            assertTrue(audioStore.legacyCleared)
             assertEquals(setOf(lockedVersion), audioStore.lastCleanedRetained)
 
             // Subsequent write must not erase the preserved undecryptable entry
@@ -200,6 +210,76 @@ class ProviderConfigRepositoryTest {
         } finally {
             scope2.cancel()
             scope2.coroutineContext[Job]?.join()
+        }
+    }
+
+    @Test fun saveCloneReusesExistingAudioVersionWhenMetadataOnlyChanges() = runBlocking {
+        val storage = File(temporary.root, "reuse-configs.json")
+        val audioDir = temporary.newFolder("reuse-audio")
+        val audioStore = FakeAudioStore(audioDir)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val repo = ProviderConfigRepository(storage, scope, FakeCipher(), audioStore)
+            repo.initialize(definitions)
+            val audio1 = ReferenceAudio(byteArrayOf(1, 2, 3, 4), "audio/wav")
+            val created = repo.saveClone(
+                existing = null,
+                displayName = "Clone A",
+                audioName = "a.wav",
+                config = MimoVoiceCloneProviderConfig("key-1", audio1, "calm", MIMO_API_ENDPOINT),
+                testState = ProviderTestState.NotTested,
+            )
+            val v1 = requireNotNull(repo.getCloneStored(created.id)).config.audioVersion
+            assertEquals(1, audioStore.writeCount)
+            assertTrue(File(audioDir, v1).exists())
+
+            // Metadata-only update with matching reuseAudioVersion must not rewrite audio file
+            val renamed = repo.saveClone(
+                existing = created,
+                displayName = "Clone A Renamed",
+                audioName = "a.wav",
+                config = MimoVoiceCloneProviderConfig("key-2", audio1, "cheerful", MIMO_API_ENDPOINT),
+                testState = ProviderTestState.NotTested,
+                reuseAudioVersion = v1,
+            )
+            assertEquals(1, audioStore.writeCount)
+            assertEquals(v1, requireNotNull(repo.getCloneStored(renamed.id)).config.audioVersion)
+            assertEquals("cheerful", requireNotNull(repo.getCloneStored(renamed.id)).config.styleInstruction)
+            assertTrue(File(audioDir, v1).exists())
+
+            // Replacing audio (reuseAudioVersion = null) writes a new file and removes v1
+            val audio2 = ReferenceAudio(byteArrayOf(5, 6, 7, 8, 9), "audio/mpeg")
+            val replaced = repo.saveClone(
+                existing = renamed,
+                displayName = "Clone A Replaced",
+                audioName = "b.mp3",
+                config = MimoVoiceCloneProviderConfig("key-2", audio2, "cheerful", MIMO_API_ENDPOINT),
+                testState = ProviderTestState.NotTested,
+                reuseAudioVersion = null,
+            )
+            val v2 = requireNotNull(repo.getCloneStored(replaced.id)).config.audioVersion
+            assertEquals(2, audioStore.writeCount)
+            assertNotEquals(v1, v2)
+            assertFalse(File(audioDir, v1).exists())
+            assertTrue(File(audioDir, v2).exists())
+
+            // If reused file disappeared from disk, saveClone rewrites instead of keeping a dangling version
+            assertTrue(File(audioDir, v2).delete())
+            val healed = repo.saveClone(
+                existing = replaced,
+                displayName = "Clone A Healed",
+                audioName = "b.mp3",
+                config = MimoVoiceCloneProviderConfig("key-2", audio2, "cheerful", MIMO_API_ENDPOINT),
+                testState = ProviderTestState.NotTested,
+                reuseAudioVersion = v2,
+            )
+            val v3 = requireNotNull(repo.getCloneStored(healed.id)).config.audioVersion
+            assertEquals(3, audioStore.writeCount)
+            assertNotEquals(v2, v3)
+            assertTrue(File(audioDir, v3).exists())
+        } finally {
+            scope.cancel()
+            scope.coroutineContext[Job]?.join()
         }
     }
 }

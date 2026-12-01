@@ -156,7 +156,10 @@ class ProviderConfigRepository internal constructor(
             Timber.w("Resetting unavailable activeId=%s to null", stored.activeId.value)
         }
         val retainedAudioVersions = entries.audioVersions() + preservedRaw.storedAudioVersions()
-        withContext(Dispatchers.IO) { audioStore.cleanExcept(retainedAudioVersions) }
+        withContext(Dispatchers.IO) {
+            audioStore.clearLegacyStorage()
+            audioStore.cleanExcept(retainedAudioVersions)
+        }
         snapshot.value = Snapshot(entries, activeId, preservedRaw)
         initialized = true
     }
@@ -202,7 +205,8 @@ class ProviderConfigRepository internal constructor(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                Timber.w(error, "Reference audio unavailable for configId=%s", entry.record.id.value)
                 throw TtsException(TtsFailure.SERVICE,
                     TtsDiagnostic(stage = TtsStage.REQUEST_VALIDATION, reasonCode = "REFERENCE_AUDIO_UNAVAILABLE"))
             }
@@ -239,23 +243,32 @@ class ProviderConfigRepository internal constructor(
     }
 
     override suspend fun saveClone(existing: ProviderConfigRecord?, displayName: String, audioName: String,
-        config: MimoVoiceCloneProviderConfig, testState: ProviderTestState): ProviderConfigRecord = mutex.withLock {
+        config: MimoVoiceCloneProviderConfig, testState: ProviderTestState,
+        reuseAudioVersion: String?): ProviderConfigRecord = mutex.withLock {
         check(initialized)
         if (existing != null) require(getCloneStored(existing.id) != null)
         val record = existing?.copy(displayName = displayName, defaultVoiceId = VOICECLONE_DEFAULT_VOICE_ID, testState = testState)
             ?: newRecord(VOICECLONE_DESCRIPTOR.id, displayName, VOICECLONE_DEFAULT_VOICE_ID, testState)
-        val oldVersion = (snapshot.value.entry(record.id)?.stored?.settings as? ProviderSettings.Clone)?.audioVersion
+        val oldSettings = snapshot.value.entry(record.id)?.stored?.settings as? ProviderSettings.Clone
+        val oldVersion = oldSettings?.audioVersion
         withContext(NonCancellable + Dispatchers.IO) {
-            val version = audioStore.write(config.referenceAudio)
+            val reuseVersion = reuseAudioVersion?.takeIf {
+                existing != null &&
+                    it == oldVersion &&
+                    oldSettings.mimeType == config.referenceAudio.mimeType &&
+                    oldSettings.audioSize == config.referenceAudio.size &&
+                    audioStore.exists(it)
+            }
+            val version = reuseVersion ?: audioStore.write(config.referenceAudio)
             try {
                 put(entry(record, config.apiKey, config.endpoint, ProviderSettings.Clone(version,
                     config.referenceAudio.mimeType, audioName, config.referenceAudio.size, config.styleInstruction)))
             } catch (error: Exception) {
-                audioStore.delete(version)
+                if (reuseVersion == null) audioStore.delete(version)
                 throw error
             }
             cachedCloneAudio = version to config.referenceAudio
-            oldVersion?.let(audioStore::delete)
+            if (reuseVersion == null) oldVersion?.let(audioStore::delete)
         }
         record
     }

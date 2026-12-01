@@ -90,7 +90,7 @@ internal class ReferenceAudioDataSource(private var audio: ReferenceAudio?) : Me
     @Synchronized override fun close() { audio = null }
 }
 
-/** Foreground-only preview; never writes decrypted audio to disk. Calls run on main. */
+/** Foreground-only preview; plays in-memory reference audio. Calls run on main. */
 class ReferenceAudioPlayer(context: Context) {
     private val manager = context.getSystemService(AudioManager::class.java)
     private var player: MediaPlayer? = null

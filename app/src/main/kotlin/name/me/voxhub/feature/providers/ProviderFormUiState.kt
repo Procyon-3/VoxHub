@@ -40,6 +40,7 @@ sealed interface ProviderFormFields {
     data class VoiceClone(
         val referenceAudio: ReferenceAudio? = null,
         val referenceAudioName: String = "",
+        val audioVersion: String? = null,
         val styleInstruction: String = "",
         val isImporting: Boolean = false,
         val isPreviewing: Boolean = false,

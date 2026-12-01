@@ -35,7 +35,7 @@ interface VoiceCloneConfigRepository {
     suspend fun getCloneAggregate(id: ProviderConfigId): VoiceCloneConfigAggregate?
     suspend fun saveClone(existing: ProviderConfigRecord?, displayName: String, audioName: String,
         config: name.me.voxhub.provider.mimo.voiceclone.MimoVoiceCloneProviderConfig,
-        testState: ProviderTestState): ProviderConfigRecord
+        testState: ProviderTestState, reuseAudioVersion: String? = null): ProviderConfigRecord
     suspend fun delete(id: ProviderConfigId)
 }
 
